@@ -2504,3 +2504,7 @@
 [2026-12-06 20:03:04] 开始更新朱雀TV直播源
 [2026-12-06 20:03:04] 模式: 只使用朱雀TV，分类完全保留网站源分类，不合并其他源
 [2026-12-06 20:03:19] 朱雀TV: 无法获取配置 HTTPConnectionPool(host='207.56.16.135', port=9999): Max retries exceeded with url: /zqtv/config.json (Caused by ConnectTimeoutError(<HTTPConnection(host='207.56.16.135', port=9999) at 0x7a381d208050>, 'Connection to 207.56.16.135 timed out. (connect timeout=15)'))
+[2026-12-07 07:03:02] ==================================================
+[2026-12-07 07:03:02] 开始更新朱雀TV直播源
+[2026-12-07 07:03:02] 模式: 只使用朱雀TV，分类完全保留网站源分类，不合并其他源
+[2026-12-07 07:03:17] 朱雀TV: 无法获取配置 HTTPConnectionPool(host='207.56.16.135', port=9999): Max retries exceeded with url: /zqtv/config.json (Caused by ConnectTimeoutError(<HTTPConnection(host='207.56.16.135', port=9999) at 0x73d68ac04050>, 'Connection to 207.56.16.135 timed out. (connect timeout=15)'))
