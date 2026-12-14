@@ -1,6 +1,12 @@
 """
 朱雀TV 直播源自动更新脚本
 
+修复记录（2026-12-14）：
+1. 配置地址失效：旧地址 http://207.56.16.135:9999 已无法连接，
+   现改用抓包确认的官方域名 http://zqtv.tvbus.cc，并保留旧地址为备用。
+2. 静默失败：原脚本取不到配置时正常 return（退出码 0），导致 Actions
+   一直显示成功、实际一个月没更新。现改为失败时以非零状态退出。
+3. 广告频道：动态读取配置中的 adCh 字段加入屏蔽列表。
 """
 
 import json
@@ -8,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 from datetime import datetime
 from urllib.parse import urljoin
@@ -16,7 +23,12 @@ import requests
 
 
 # ========== 朱雀TV 配置 ==========
-ZQTV_CONFIG_URL = "http://207.56.16.135:9999/zqtv/config.json"
+# 首个地址为当前官方域名（2026-12-14 抓包确认可用），其余为历史备用地址。
+# 若以后官方再次更换域名，只需在此列表最前面追加新地址即可。
+ZQTV_CONFIG_URLS = [
+    "http://zqtv.tvbus.cc/zqtv/config.json",       # 当前官方域名（首选）
+    "http://207.56.16.135:9999/zqtv/config.json",  # 旧 IP（备用，已失效）
+]
 ZQTV_PASSWORD = "DBhkhdnefkhfq,#%"
 
 STATE_FILE = "state.json"
@@ -76,14 +88,38 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def build_block_pattern():
-    if not BLOCK_CHANNELS:
+def fetch_config():
+    """依次尝试多个配置地址，返回 (config, 成功的地址)；全部失败返回 (None, None)。"""
+    last_err = None
+    for url in ZQTV_CONFIG_URLS:
+        try:
+            resp = requests.get(url, timeout=15)
+            resp.raise_for_status()
+            cfg = resp.json()
+            log(f"朱雀TV: 成功获取配置 {url}")
+            return cfg, url
+        except Exception as e:
+            last_err = e
+            log(f"朱雀TV: 配置地址 {url} 不可用: {e}")
+    log(f"朱雀TV: 所有配置地址均不可用，最后错误: {last_err}")
+    return None, None
+
+
+def build_block_pattern(extra_channels=None):
+    channels = list(BLOCK_CHANNELS)
+    if extra_channels:
+        if isinstance(extra_channels, str):
+            extra_channels = [extra_channels]
+        for ch in extra_channels:
+            if ch and ch not in channels:
+                channels.append(ch)
+    if not channels:
         return None
-    escaped = [re.escape(ch) for ch in BLOCK_CHANNELS]
+    escaped = [re.escape(ch) for ch in channels]
     return re.compile(r"^(" + "|".join(escaped) + r"),", re.IGNORECASE)
 
 
-def clean_source_keep_categories(content):
+def clean_source_keep_categories(content, extra_block=None):
     """
     清理朱雀TV源，但完全保留源内原始分类结构。
 
@@ -93,7 +129,7 @@ def clean_source_keep_categories(content):
     - 不排序
     - 不把CCTV/卫视/地方台重新拆分
     """
-    block_pattern = build_block_pattern()
+    block_pattern = build_block_pattern(extra_block)
     output_lines = []
     removed = 0
     genre_count = 0
@@ -146,14 +182,15 @@ def find_source_txt(extract_dir):
     return None
 
 
-def download_zqtv(zip_url):
+def download_zqtv(zip_url, base_url=None, extra_block=None):
     """下载并解密朱雀TV直播源，返回清理后的 source.txt 内容。"""
     if not zip_url:
         log("朱雀TV: 配置中 source 为空")
         return None
 
-    # 兼容配置里给相对路径的情况
-    zip_url = urljoin(ZQTV_CONFIG_URL, zip_url)
+    # 兼容配置里给相对路径的情况：以本次成功获取配置的地址为基准
+    if base_url:
+        zip_url = urljoin(base_url, zip_url)
 
     tmp_zip = "/tmp/zqtv_source.zip"
     tmp_dir = "/tmp/zqtv_extract"
@@ -211,7 +248,7 @@ def download_zqtv(zip_url):
     except Exception:
         pass
 
-    return clean_source_keep_categories(content)
+    return clean_source_keep_categories(content, extra_block)
 
 
 def git_commit_and_push():
@@ -260,19 +297,19 @@ def main():
     log("开始更新朱雀TV直播源")
     log("模式: 只使用朱雀TV，分类完全保留网站源分类，不合并其他源")
 
-    try:
-        resp = requests.get(ZQTV_CONFIG_URL, timeout=15)
-        resp.raise_for_status()
-        config = resp.json()
-    except Exception as e:
-        log(f"朱雀TV: 无法获取配置 {e}")
+    config, config_url = fetch_config()
+    if not config:
+        # 关键：取不到配置时以非零状态退出，让 Actions 明确标记失败，
+        # 避免像之前一样"假成功"长期掩盖更新已停止的问题。
+        log("朱雀TV: 配置获取失败，本次更新中止")
         git_commit_and_push()
         log("=" * 50)
-        return
+        sys.exit(1)
 
     current_source = config.get("source", "")
     current_ver = config.get("ver", "")
     current_pubmsg = config.get("pubMsg", "")
+    ad_ch = config.get("adCh", "")
 
     state = load_json(STATE_FILE)
     last_source = state.get("last_source", "")
@@ -284,7 +321,7 @@ def main():
     else:
         log("朱雀TV: 配置无变化，仍重新下载以确保输出只来自朱雀TV")
 
-    zqtv_content = download_zqtv(current_source)
+    zqtv_content = download_zqtv(current_source, config_url, ad_ch)
 
     if zqtv_content:
         with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
